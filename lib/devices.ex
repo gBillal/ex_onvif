@@ -16,6 +16,7 @@ defmodule ExOnvif.Devices do
     HostnameInformation,
     NetworkProtocol,
     NetworkInterface,
+    NetworkInterfaceSetConfiguration,
     NTP,
     Scope,
     Service,
@@ -153,6 +154,75 @@ defmodule ExOnvif.Devices do
       ])
 
     devicemgmt_request(device, "SetNetworkProtocols", body, fn _body -> :ok end)
+  end
+
+  @doc """
+  This operation sets the network interface configuration on a device.
+
+  Returns whether the device must be rebooted (`SystemReboot`) to apply the configuration.
+  The device may apply the new configuration immediately, in which case the connection may be lost
+  before a response is received.
+  """
+  @spec set_network_interfaces(
+          ExOnvif.Device.t(),
+          String.t(),
+          NetworkInterfaceSetConfiguration.t()
+        ) ::
+          {:ok, reboot_needed :: boolean()} | ExOnvif.error()
+  def set_network_interfaces(
+        device,
+        interface_token,
+        %NetworkInterfaceSetConfiguration{} = config
+      ) do
+    body =
+      element(:"tds:SetNetworkInterfaces", [
+        element(:"tds:InterfaceToken", interface_token),
+        element(:"tds:NetworkInterface", NetworkInterfaceSetConfiguration.encode(config))
+      ])
+
+    devicemgmt_request(
+      device,
+      "SetNetworkInterfaces",
+      body,
+      &parse_set_network_interfaces_response/1
+    )
+  end
+
+  @doc """
+  This operation sets the default gateway settings on a device.
+
+  IPv4 and IPv6 addresses may be mixed.
+  """
+  @spec set_network_default_gateway(ExOnvif.Device.t(), [String.t()]) :: :ok | ExOnvif.error()
+  def set_network_default_gateway(device, addresses) do
+    body =
+      element(
+        :"tds:SetNetworkDefaultGateway",
+        Enum.map(addresses, &element(:"tds:#{ip_type(&1)}Address", &1))
+      )
+
+    devicemgmt_request(device, "SetNetworkDefaultGateway", body, fn _body -> :ok end)
+  end
+
+  @doc """
+  This operation sets the DNS settings on a device.
+
+  An empty list of servers configures the device to get the DNS servers from DHCP.
+  """
+  @spec set_dns(ExOnvif.Device.t(), [String.t()]) :: :ok | ExOnvif.error()
+  def set_dns(device, servers) do
+    manual =
+      Enum.map(servers, fn server ->
+        type = ip_type(server)
+
+        element(:"tds:DNSManual", [
+          element(:"tt:Type", type),
+          element(:"tt:#{type}Address", server)
+        ])
+      end)
+
+    body = element(:"tds:SetDNS", [element(:"tds:FromDHCP", servers == []) | manual])
+    devicemgmt_request(device, "SetDNS", body, fn _body -> :ok end)
   end
 
   @doc """
@@ -308,6 +378,26 @@ defmodule ExOnvif.Devices do
     )
     |> SystemDateAndTime.parse()
     |> SystemDateAndTime.to_struct()
+  end
+
+  defp parse_set_network_interfaces_response(xml_response_body) do
+    reboot_needed =
+      xml_response_body
+      |> parse(namespace_conformant: true, quiet: true)
+      |> xpath(
+        ~x"//s:Envelope/s:Body/tds:SetNetworkInterfacesResponse/tds:RebootNeeded/text()"s
+        |> add_namespace("s", "http://www.w3.org/2003/05/soap-envelope")
+        |> add_namespace("tds", "http://www.onvif.org/ver10/device/wsdl")
+      )
+
+    {:ok, String.trim(reboot_needed) == "true"}
+  end
+
+  defp ip_type(address) do
+    case address |> String.to_charlist() |> :inet.parse_address() do
+      {:ok, {_a, _b, _c, _d}} -> "IPv4"
+      _other -> "IPv6"
+    end
   end
 
   defp parse_system_reboot_response(xml_response_body) do
