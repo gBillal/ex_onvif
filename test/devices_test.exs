@@ -6,6 +6,7 @@ defmodule ExOnvif.DevicesTest do
   alias ExOnvif.Devices.{
     DeviceInformation,
     HostnameInformation,
+    NetworkInterfaceSetConfiguration,
     NetworkProtocol,
     NTP,
     SystemDateAndTime
@@ -199,4 +200,112 @@ defmodule ExOnvif.DevicesTest do
              }
            }
   end
+
+  describe "set network interfaces" do
+    setup do
+      {:ok, config} =
+        NetworkInterfaceSetConfiguration.new(%{
+          enabled: true,
+          ipv4: %{
+            enabled: true,
+            dhcp: false,
+            manual: [%{address: "192.168.8.101", prefix_length: 24}]
+          }
+        })
+
+      %{config: config}
+    end
+
+    test "encodes the configuration and parses reboot needed", %{config: config} do
+      xml_response = File.read!("test/fixtures/set_network_interfaces.xml")
+
+      Mimic.expect(Tesla, :request, fn _client, opts ->
+        body = request_body(opts)
+
+        assert body =~ "<tds:InterfaceToken>eth0</tds:InterfaceToken>"
+
+        assert body =~
+                 "<tds:NetworkInterface><tt:Enabled>true</tt:Enabled><tt:IPv4><tt:Enabled>true</tt:Enabled>" <>
+                   "<tt:Manual><tt:Address>192.168.8.101</tt:Address><tt:PrefixLength>24</tt:PrefixLength></tt:Manual>" <>
+                   "<tt:DHCP>false</tt:DHCP></tt:IPv4></tds:NetworkInterface>"
+
+        {:ok, %{status: 200, body: xml_response}}
+      end)
+
+      assert {:ok, true} =
+               ExOnvif.Devices.set_network_interfaces(ExOnvif.Factory.device(), "eth0", config)
+    end
+
+    test "reboot not needed", %{config: config} do
+      xml_response =
+        "test/fixtures/set_network_interfaces.xml"
+        |> File.read!()
+        |> String.replace(">true<", ">false<")
+
+      Mimic.expect(Tesla, :request, fn _client, _opts ->
+        {:ok, %{status: 200, body: xml_response}}
+      end)
+
+      assert {:ok, false} =
+               ExOnvif.Devices.set_network_interfaces(ExOnvif.Factory.device(), "eth0", config)
+    end
+
+    test "returns fault", %{config: config} do
+      xml_response = File.read!("test/fixtures/soap_fault.xml")
+
+      Mimic.expect(Tesla, :request, fn _client, _opts ->
+        {:ok, %{status: 400, body: xml_response}}
+      end)
+
+      assert {:error, %ExOnvif.Fault{}} =
+               ExOnvif.Devices.set_network_interfaces(ExOnvif.Factory.device(), "eth0", config)
+    end
+  end
+
+  test "set network default gateway" do
+    xml_response = File.read!("test/fixtures/set_network_default_gateway.xml")
+
+    Mimic.expect(Tesla, :request, fn _client, opts ->
+      assert request_body(opts) =~
+               "<tds:SetNetworkDefaultGateway><tds:IPv4Address>192.168.8.1</tds:IPv4Address>" <>
+                 "<tds:IPv6Address>fe80::1</tds:IPv6Address></tds:SetNetworkDefaultGateway>"
+
+      {:ok, %{status: 200, body: xml_response}}
+    end)
+
+    assert :ok =
+             ExOnvif.Devices.set_network_default_gateway(ExOnvif.Factory.device(), [
+               "192.168.8.1",
+               "fe80::1"
+             ])
+  end
+
+  describe "set dns" do
+    test "manual servers" do
+      xml_response = File.read!("test/fixtures/set_dns.xml")
+
+      Mimic.expect(Tesla, :request, fn _client, opts ->
+        assert request_body(opts) =~
+                 "<tds:SetDNS><tds:FromDHCP>false</tds:FromDHCP><tds:DNSManual><tt:Type>IPv4</tt:Type>" <>
+                   "<tt:IPv4Address>192.168.8.1</tt:IPv4Address></tds:DNSManual></tds:SetDNS>"
+
+        {:ok, %{status: 200, body: xml_response}}
+      end)
+
+      assert :ok = ExOnvif.Devices.set_dns(ExOnvif.Factory.device(), ["192.168.8.1"])
+    end
+
+    test "from dhcp" do
+      xml_response = File.read!("test/fixtures/set_dns.xml")
+
+      Mimic.expect(Tesla, :request, fn _client, opts ->
+        assert request_body(opts) =~ "<tds:SetDNS><tds:FromDHCP>true</tds:FromDHCP></tds:SetDNS>"
+        {:ok, %{status: 200, body: xml_response}}
+      end)
+
+      assert :ok = ExOnvif.Devices.set_dns(ExOnvif.Factory.device(), [])
+    end
+  end
+
+  defp request_body(opts), do: XmlBuilder.generate(opts[:body].content, format: :none)
 end
