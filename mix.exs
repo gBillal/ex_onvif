@@ -6,8 +6,8 @@ defmodule ExOnvif.MixProject do
   def project do
     [
       app: :ex_onvif,
-      version: "0.9.0",
-      elixir: "~> 1.14",
+      version: "0.10.0",
+      elixir: "~> 1.15",
       start_permanent: Mix.env() == :prod,
       elixirc_paths: elixirc_paths(Mix.env()),
       deps: deps(),
